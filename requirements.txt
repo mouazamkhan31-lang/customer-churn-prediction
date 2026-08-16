@@ -8,3 +8,4 @@ streamlit
 openpyxl
 joblib
 mysql-connector-python
+python-dotenv
