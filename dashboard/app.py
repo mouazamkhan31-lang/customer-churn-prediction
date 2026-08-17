@@ -4,6 +4,7 @@ import numpy as np
 import joblib
 import os
 from pathlib import Path
+
 import mysql.connector
 from dotenv import load_dotenv
 
@@ -111,7 +112,6 @@ DATA_PATH = PROJECT_ROOT / "data" / "raw" / "telco_customer_churn.csv"
 def get_mysql_connection():
 
     try:
-
         connection = mysql.connector.connect(
             host=os.getenv("MYSQL_HOST", "localhost"),
             port=int(os.getenv("MYSQL_PORT", "3306")),
@@ -120,13 +120,13 @@ def get_mysql_connection():
             database=os.getenv("MYSQL_DATABASE", "customer_churn")
         )
 
-        return connection
+        if connection.is_connected():
+            return connection
 
-    except Exception as e:
+        return None
 
-        st.error("MySQL database connection failed.")
-        st.caption(f"Details: {e}")
-        st.stop()
+    except Exception:
+        return None
 
 
 # ==========================================================
@@ -152,35 +152,69 @@ def load_model():
 @st.cache_data
 def load_data():
 
+    # ------------------------------------------------------
+    # TRY MYSQL FIRST
+    # ------------------------------------------------------
+
     connection = get_mysql_connection()
 
-    query = """
-        SELECT *
-        FROM telco_customer_churn
-    """
+    if connection is not None:
 
-    df = pd.read_sql(
-        query,
-        connection
-    )
+        try:
 
-    # ------------------------------------------------------
-    # Clean TotalCharges
-    # ------------------------------------------------------
+            query = """
+                SELECT *
+                FROM telco_customer_churn
+            """
 
+            df = pd.read_sql(
+                query,
+                connection
+            )
+
+            connection.close()
+
+        except Exception:
+
+            # If MySQL fails, use CSV
+            df = pd.read_csv(DATA_PATH)
+
+    else:
+
+        # --------------------------------------------------
+        # STREAMLIT CLOUD FALLBACK
+        # --------------------------------------------------
+
+        if not DATA_PATH.exists():
+
+            st.error(
+                f"Dataset not found:\n{DATA_PATH}"
+            )
+
+            st.stop()
+
+        df = pd.read_csv(DATA_PATH)
+
+    # ======================================================
+    # DATA CLEANING
+    # ======================================================
+
+    # Convert TotalCharges to numeric
     df["TotalCharges"] = pd.to_numeric(
         df["TotalCharges"],
         errors="coerce"
     )
 
+    # Fill missing TotalCharges
     df["TotalCharges"] = df["TotalCharges"].fillna(
         df["TotalCharges"].median()
     )
 
-    # ------------------------------------------------------
-    # Average Monthly Spend
-    # ------------------------------------------------------
+    # ======================================================
+    # FEATURE ENGINEERING
+    # ======================================================
 
+    # Average Monthly Spend
     df["AverageMonthlySpend"] = np.where(
         df["tenure"] > 0,
         df["TotalCharges"] / df["tenure"],
@@ -205,15 +239,22 @@ def load_data():
     df["ServiceCount"] = sum(
         (df[col] == "Yes").astype(int)
         for col in service_columns
+        if col in df.columns
     )
 
     # ------------------------------------------------------
-    # Tech Support
+    # Technical Support Flag
     # ------------------------------------------------------
 
-    df["HasTechSupport"] = (
-        df["TechSupport"] == "Yes"
-    ).astype(int)
+    if "TechSupport" in df.columns:
+
+        df["HasTechSupport"] = (
+            df["TechSupport"] == "Yes"
+        ).astype(int)
+
+    else:
+
+        df["HasTechSupport"] = 0
 
     # ------------------------------------------------------
     # Tenure Group
